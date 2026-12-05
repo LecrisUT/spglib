@@ -7,6 +7,112 @@
 
 using namespace spglib;
 
+auto unkown_error_msg = "Unknown Spglib error, please report upstream.";
+
+class Spglib_classic_exception : public spglib::SpglibError {
+    static char const *_get_current_error_msg() {
+        auto msg = spg_get_error_message(spg_get_error_code());
+        if (msg == nullptr) msg = unkown_error_msg;
+        return msg;
+    }
+
+   public:
+    Spglib_classic_exception() : SpglibError{_get_current_error_msg()} {}
+};
+
+void try_throw_error() {
+    auto msg = spg_get_error_message(spg_get_error_code());
+    if (msg == nullptr) msg = unkown_error_msg;
+    throw spglib::SpglibError(msg);
+}
+
+Lattice::Lattice(array_double &&_array)
+    : array{std::forward<array_double>(_array)} {
+    if (array.ndim() != 2) throw SpglibError("Lattice ndim is not 2");
+    if (array.shape(0) != 3 || array.shape(1) != 3)
+        throw SpglibError("Lattice is not a 3x3 matrix");
+}
+double (*Lattice::data())[3] {
+    return reinterpret_cast<double (*)[3]>(array.mutable_data());
+}
+double const (*Lattice::data() const)[3] {
+    return reinterpret_cast<double const(*)[3]>(array.data());
+}
+Rotations::Rotations(array_int &&_array)
+    : array{std::forward<array_int>(_array)},
+      n_operations(static_cast<int>(array.shape(0))) {
+    if (array.ndim() != 3) throw SpglibError("Rotations ndim is not 3");
+    if (array.shape(1) != 3 || array.shape(2) != 3)
+        throw SpglibError("Lattice is not a nx3x3 matrix");
+}
+int (*Rotations::data())[3][3] {
+    return reinterpret_cast<int (*)[3][3]>(array.mutable_data());
+}
+int const (*Rotations::data() const)[3][3] {
+    return reinterpret_cast<int const(*)[3][3]>(array.data());
+}
+Translations::Translations(array_double &&_array)
+    : array{std::forward<array_double>(_array)},
+      n_operations(static_cast<int>(array.shape(0))) {
+    if (array.ndim() != 2) throw SpglibError("Rotations ndim is not 3");
+    if (array.shape(1) != 3) throw SpglibError("Lattice is not a nx3 matrix");
+}
+double (*Translations::data())[3] {
+    return reinterpret_cast<double (*)[3]>(array.mutable_data());
+}
+double const (*Translations::data() const)[3] {
+    return reinterpret_cast<double const(*)[3]>(array.data());
+}
+Symmetries::Symmetries(Rotations &&_rotations, Translations &&_translations)
+    : rotations{std::forward<Rotations>(_rotations)},
+      translations{std::forward<Translations>(_translations)},
+      n_operations{rotations.n_operations} {
+    if (rotations.n_operations != translations.n_operations)
+        throw SpglibError(
+            "Number of Rotations and Translations is inconsistent");
+}
+Positions::Positions(array_double &&_array)
+    : array{std::forward<array_double>(_array)},
+      n_atoms(static_cast<int>(array.shape(0))) {
+    if (array.ndim() != 2) throw SpglibError("Rotations ndim is not 2");
+    if (array.shape(1) != 3) throw SpglibError("Lattice is not a nx3 matrix");
+}
+double (*Positions::data())[3] {
+    return reinterpret_cast<double (*)[3]>(array.mutable_data());
+}
+double const (*Positions::data() const)[3] {
+    return reinterpret_cast<double const(*)[3]>(array.data());
+}
+AtomTypes::AtomTypes(array_int &&_array)
+    : array(std::forward<array_int>(_array)),
+      n_atoms(static_cast<int>(array.shape(0))) {
+    if (array.ndim() != 1) throw SpglibError("AtomTypes ndim is not 1");
+}
+int *AtomTypes::data() { return array.mutable_data(); }
+int const *AtomTypes::data() const { return array.data(); }
+Magmoms::Magmoms(array_double &&_array)
+    : array(std::forward<array_double>(_array)),
+      n_atoms(static_cast<int>(array.shape(0))) {
+    if (array.ndim() == 1) {
+        // Allowed
+    } else if (array.ndim() != 2) {
+        if (array.shape(1) != 3)
+            throw SpglibError("Lattice is not a nx3 matrix");
+    } else
+        throw SpglibError("Magmoms ndim is not 1 or 2");
+}
+double *Magmoms::data() { return array.mutable_data(); }
+double const *Magmoms::data() const { return array.data(); }
+Atoms::Atoms(Positions &&_positions, AtomTypes &&_types)
+    : positions{std::forward<Positions>(_positions)},
+      types{std::forward<AtomTypes>(_types)},
+      n_atoms(positions.n_atoms) {
+    if (positions.n_atoms != types.n_atoms)
+        throw SpglibError("Number of Positions and Types is inconsistent");
+}
+
+spglib::SpglibError::SpglibError(std::string_view _msg) : msg{_msg} {}
+char const *spglib::SpglibError::what() const noexcept { return msg.c_str(); }
 py::tuple spglib::version_tuple() {
     py::tuple version(3);
     version[0] = spg_get_major_version();
@@ -18,13 +124,16 @@ py::str spglib::version_string() { return spg_get_version(); }
 py::str spglib::version_full() { return spg_get_version_full(); }
 py::str spglib::commit() { return spg_get_commit(); }
 
-py::list build_python_list_from_dataset(SpglibDataset* dataset) {
-    py::list array{21};
-    array[0] = dataset->spacegroup_number;
-    array[1] = dataset->hall_number;
-    array[2] = dataset->international_symbol;
-    array[3] = dataset->hall_symbol;
-    array[4] = dataset->choice;
+static auto wyckoffs_index_to_letter =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+py::dict Dataset_to_dict(SpglibDataset *dataset) {
+    py::dict dict{};
+    dict["number"] = dataset->spacegroup_number;
+    dict["hall_number"] = dataset->hall_number;
+    dict["international"] = dataset->international_symbol;
+    dict["hall"] = dataset->hall_symbol;
+    dict["choice"] = dataset->choice;
     {
         array_double transformation_matrix({3, 3});
         array_double origin_shift(3);
@@ -34,8 +143,8 @@ py::list build_python_list_from_dataset(SpglibDataset* dataset) {
                     dataset->transformation_matrix[i][j];
             origin_shift.mutable_at(i) = dataset->origin_shift[i];
         }
-        array[5] = transformation_matrix;
-        array[6] = origin_shift;
+        dict["transformation_matrix"] = transformation_matrix;
+        dict["origin_shift"] = origin_shift;
     }
     {
         array_int rotations({dataset->n_operations, 3, 3});
@@ -48,11 +157,11 @@ py::list build_python_list_from_dataset(SpglibDataset* dataset) {
                 translations.mutable_at(ind_oper, i) =
                     dataset->translations[ind_oper][i];
             }
-        array[7] = rotations;
-        array[8] = translations;
+        dict["rotations"] = rotations;
+        dict["translations"] = translations;
     }
     {
-        array_int wyckoffs(dataset->n_atoms);
+        py::list wyckoffs(dataset->n_atoms);
         py::list site_symmetry_symbols(dataset->n_atoms);
         array_int crystallographic_orbits(dataset->n_atoms);
         array_int equiv_atoms(dataset->n_atoms);
@@ -60,7 +169,8 @@ py::list build_python_list_from_dataset(SpglibDataset* dataset) {
         array_int mapping_to_primitive(dataset->n_atoms);
         array_double std_lattice({3, 3});
         for (auto ind_atom = 0; ind_atom < dataset->n_atoms; ind_atom++) {
-            wyckoffs.mutable_at(ind_atom) = dataset->wyckoffs[ind_atom];
+            wyckoffs[ind_atom] =
+                wyckoffs_index_to_letter[dataset->wyckoffs[ind_atom]];
             site_symmetry_symbols[ind_atom] =
                 dataset->site_symmetry_symbols[ind_atom];
             crystallographic_orbits.mutable_at(ind_atom) =
@@ -72,17 +182,19 @@ py::list build_python_list_from_dataset(SpglibDataset* dataset) {
         }
         for (auto i = 0; i < 3; i++)
             for (auto j = 0; j < 3; j++) {
+                // Transposed
                 primitive_lattice.mutable_at(i, j) =
-                    dataset->primitive_lattice[i][j];
-                std_lattice.mutable_at(i, j) = dataset->std_lattice[i][j];
+                    dataset->primitive_lattice[j][i];
+                // Transposed
+                std_lattice.mutable_at(i, j) = dataset->std_lattice[j][i];
             }
-        array[9] = wyckoffs;
-        array[10] = site_symmetry_symbols;
-        array[11] = crystallographic_orbits;
-        array[12] = equiv_atoms;
-        array[13] = primitive_lattice;
-        array[14] = mapping_to_primitive;
-        array[15] = std_lattice;
+        dict["wyckoffs"] = wyckoffs;
+        dict["site_symmetry_symbols"] = site_symmetry_symbols;
+        dict["crystallographic_orbits"] = crystallographic_orbits;
+        dict["equivalent_atoms"] = equiv_atoms;
+        dict["primitive_lattice"] = primitive_lattice;
+        dict["mapping_to_primitive"] = mapping_to_primitive;
+        dict["std_lattice"] = std_lattice;
     }
     {
         array_int std_types(dataset->n_std_atoms);
@@ -101,23 +213,23 @@ py::list build_python_list_from_dataset(SpglibDataset* dataset) {
             for (auto j = 0; j < 3; j++)
                 std_rotations.mutable_at(i, j) =
                     dataset->std_rotation_matrix[i][j];
-        array[16] = std_types;
-        array[17] = std_positions;
-        array[18] = std_rotations;
-        array[19] = std_mapping_to_primitive;
+        dict["std_types"] = std_types;
+        dict["std_positions"] = std_positions;
+        dict["std_rotation_matrix"] = std_rotations;
+        dict["std_mapping_to_primitive"] = std_mapping_to_primitive;
     }
-    array[20] = dataset->pointgroup_symbol;
-    return array;
+    dict["pointgroup"] = dataset->pointgroup_symbol;
+    return dict;
 }
 
-py::list build_python_list_from_magnetic_dataset(SpglibMagneticDataset* dataset,
-                                                 int tensor_rank) {
-    py::list array{19};
-    array[0] = dataset->uni_number;
-    array[1] = dataset->msg_type;
-    array[2] = dataset->hall_number;
-    array[3] = dataset->tensor_rank;
-    array[4] = dataset->n_operations;
+py::dict MagneticDataset_to_dict(SpglibMagneticDataset *dataset,
+                                 int tensor_rank) {
+    py::dict dict{};
+    dict["uni_number"] = dataset->uni_number;
+    dict["msg_type"] = dataset->msg_type;
+    dict["hall_number"] = dataset->hall_number;
+    dict["tensor_rank"] = dataset->tensor_rank;
+    dict["n_operations"] = dataset->n_operations;
     {
         array_int rotations({dataset->n_operations, 3, 3});
         array_double translations({dataset->n_operations, 3});
@@ -133,17 +245,17 @@ py::list build_python_list_from_magnetic_dataset(SpglibMagneticDataset* dataset,
             time_reversal.mutable_at(ind_oper) =
                 dataset->time_reversals[ind_oper];
         }
-        array[5] = rotations;
-        array[6] = translations;
-        array[7] = time_reversal;
+        dict["rotations"] = rotations;
+        dict["translations"] = translations;
+        dict["time_reversals"] = time_reversal;
     }
-    array[8] = dataset->n_atoms;
+    dict["n_atoms"] = dataset->n_atoms;
     {
         array_int equiv_atoms(dataset->n_atoms);
         for (auto ind_atom = 0; ind_atom < dataset->n_atoms; ind_atom++)
             equiv_atoms.mutable_at(ind_atom) =
                 dataset->equivalent_atoms[ind_atom];
-        array[9] = equiv_atoms;
+        dict["equivalent_atoms"] = equiv_atoms;
     }
     {
         array_double transformation_matrix({3, 3});
@@ -154,16 +266,17 @@ py::list build_python_list_from_magnetic_dataset(SpglibMagneticDataset* dataset,
                     dataset->transformation_matrix[i][j];
             origin_shift.mutable_at(i) = dataset->origin_shift[i];
         }
-        array[10] = transformation_matrix;
-        array[11] = origin_shift;
+        dict["transformation_matrix"] = transformation_matrix;
+        dict["origin_shift"] = origin_shift;
     }
-    array[12] = dataset->n_std_atoms;
+    dict["n_std_atoms"] = dataset->n_std_atoms;
     {
         array_double std_lattice({3, 3});
         for (auto i = 0; i < 3; i++)
             for (auto j = 0; j < 3; j++)
-                std_lattice.mutable_at(i, j) = dataset->std_lattice[i][j];
-        array[13] = std_lattice;
+                // Transposed
+                std_lattice.mutable_at(i, j) = dataset->std_lattice[j][i];
+        dict["std_lattice"] = std_lattice;
     }
     {
         array_int std_types(dataset->n_std_atoms);
@@ -174,8 +287,8 @@ py::list build_python_list_from_magnetic_dataset(SpglibMagneticDataset* dataset,
                 std_positions.mutable_at(ind_atom, i) =
                     dataset->std_positions[ind_atom][i];
         }
-        array[14] = std_types;
-        array[15] = std_positions;
+        dict["std_types"] = std_types;
+        dict["std_positions"] = std_positions;
     }
     {
         int n_tensors = dataset->n_std_atoms;
@@ -184,7 +297,8 @@ py::list build_python_list_from_magnetic_dataset(SpglibMagneticDataset* dataset,
         for (auto ind_tensor = 0; ind_tensor < n_tensors; ind_tensor++)
             std_tensors.mutable_at(ind_tensor) =
                 dataset->std_tensors[ind_tensor];
-        array[16] = std_tensors;
+        if (tensor_rank == 1) std_tensors = std_tensors.reshape({-1, 3});
+        dict["std_tensors"] = std_tensors;
     }
     {
         array_double std_rotations({3, 3});
@@ -193,200 +307,215 @@ py::list build_python_list_from_magnetic_dataset(SpglibMagneticDataset* dataset,
             for (auto j = 0; j < 3; j++) {
                 std_rotations.mutable_at(i, j) =
                     dataset->std_rotation_matrix[i][j];
+                // Transposed
                 primitive_lattice.mutable_at(i, j) =
-                    dataset->primitive_lattice[i][j];
+                    dataset->primitive_lattice[j][i];
             }
-        array[17] = std_rotations;
-        array[18] = primitive_lattice;
+        dict["std_rotation_matrix"] = std_rotations;
+        dict["primitive_lattice"] = primitive_lattice;
     }
-    return array;
+    return dict;
 }
 
-py::list build_python_list_from_spacegroup_type(
-    SpglibSpacegroupType& spg_type) {
-    py::list array{12};
-    array[0] = spg_type.number;
-    array[1] = spg_type.international_short;
-    array[2] = spg_type.international_full;
-    array[3] = spg_type.international;
-    array[4] = spg_type.schoenflies;
-    array[5] = spg_type.hall_number;
-    array[6] = spg_type.hall_symbol;
-    array[7] = spg_type.choice;
-    array[8] = spg_type.pointgroup_international;
-    array[9] = spg_type.pointgroup_schoenflies;
-    array[10] = spg_type.arithmetic_crystal_class_number;
-    array[11] = spg_type.arithmetic_crystal_class_symbol;
-    return array;
+py::dict SpacegroupType_to_dict(SpglibSpacegroupType &spg_type) {
+    py::dict dict{};
+    dict["number"] = spg_type.number;
+    dict["international_short"] = spg_type.international_short;
+    dict["international_full"] = spg_type.international_full;
+    dict["international"] = spg_type.international;
+    dict["schoenflies"] = spg_type.schoenflies;
+    dict["hall_number"] = spg_type.hall_number;
+    dict["hall_symbol"] = spg_type.hall_symbol;
+    dict["choice"] = spg_type.choice;
+    dict["pointgroup_international"] = spg_type.pointgroup_international;
+    dict["pointgroup_schoenflies"] = spg_type.pointgroup_schoenflies;
+    dict["arithmetic_crystal_class_number"] =
+        spg_type.arithmetic_crystal_class_number;
+    dict["arithmetic_crystal_class_symbol"] =
+        spg_type.arithmetic_crystal_class_symbol;
+    return dict;
 }
 
-py::list build_python_list_from_magnetic_spacegroup_type(
-    SpglibMagneticSpacegroupType& spg_type) {
-    py::list array{6};
-    array[0] = spg_type.uni_number;
-    array[1] = spg_type.litvin_number;
-    array[2] = spg_type.bns_number;
-    array[3] = spg_type.og_number;
-    array[4] = spg_type.number;
-    array[5] = spg_type.type;
-    return array;
+py::dict MagneticSpacegroupType_to_dict(
+    SpglibMagneticSpacegroupType &spg_type) {
+    py::dict dict{};
+    dict["uni_number"] = spg_type.uni_number;
+    dict["litvin_number"] = spg_type.litvin_number;
+    dict["bns_number"] = spg_type.bns_number;
+    dict["og_number"] = spg_type.og_number;
+    dict["number"] = spg_type.number;
+    dict["type"] = spg_type.type;
+    return dict;
 }
 
-std::optional<py::list> spglib::dataset(
-    array_double lattice, array_double positions, array_int atom_types,
-    py::int_ hall_number, py::float_ symprec, py::float_ angle_tolerance) {
-    SpglibDataset* dataset;
-    if ((dataset = spgat_get_dataset_with_hall_number(
-             (double (*)[3])lattice.data(), (double (*)[3])positions.data(),
-             atom_types.data(), atom_types.size(), hall_number, symprec,
-             angle_tolerance)) == nullptr)
-        return {};
-    auto array = build_python_list_from_dataset(dataset);
+py::dict spglib::dataset(Lattice const &lattice, Positions const &positions,
+                         AtomTypes const &atom_types, py::int_ hall_number,
+                         py::float_ symprec, py::float_ angle_tolerance) {
+    auto dataset = spgat_get_dataset_with_hall_number(
+        lattice.data(), positions.data(), atom_types.data(), atom_types.n_atoms,
+        hall_number, symprec, angle_tolerance);
+    if (dataset == nullptr) throw Spglib_classic_exception();
+    auto array = Dataset_to_dict(dataset);
     spg_free_dataset(dataset);
     return array;
 }
-std::optional<py::list> spglib::layer_dataset(array_double lattice,
-                                              array_double positions,
-                                              array_int atom_types,
-                                              py::int_ aperiodic_dir,
-                                              py::float_ symprec) {
-    SpglibDataset* dataset;
-    if ((dataset = spg_get_layer_dataset(
-             (double (*)[3])lattice.data(), (double (*)[3])positions.data(),
-             atom_types.data(), atom_types.size(), aperiodic_dir, symprec)) ==
-        nullptr)
-        return {};
-    auto array = build_python_list_from_dataset(dataset);
+py::dict spglib::layer_dataset(Lattice const &lattice,
+                               Positions const &positions,
+                               AtomTypes const &atom_types,
+                               py::int_ aperiodic_dir, py::float_ symprec) {
+    auto dataset = spg_get_layer_dataset(lattice.data(), positions.data(),
+                                         atom_types.data(), atom_types.n_atoms,
+                                         aperiodic_dir, symprec);
+    if (dataset == nullptr) throw Spglib_classic_exception();
+    auto array = Dataset_to_dict(dataset);
     spg_free_dataset(dataset);
     return array;
 }
-std::optional<py::list> spglib::magnetic_dataset(
-    array_double lattice, array_double positions, array_int atom_types,
-    array_double magmoms, py::int_ tensor_rank, py::bool_ is_axial,
-    py::float_ symprec, py::float_ angle_tolerance, py::float_ mag_symprec) {
-    SpglibMagneticDataset* dataset;
-    if ((dataset = spgms_get_magnetic_dataset(
-             (double (*)[3])lattice.data(), (double (*)[3])positions.data(),
-             atom_types.data(), magmoms.data(), tensor_rank, positions.shape(0),
-             is_axial * 1, symprec, angle_tolerance, mag_symprec)) == nullptr)
-        return {};
+py::dict spglib::magnetic_dataset(Lattice const &lattice,
+                                  Positions const &positions,
+                                  AtomTypes const &atom_types,
+                                  array_double magmoms, py::int_ tensor_rank,
+                                  py::bool_ is_axial, py::float_ symprec,
+                                  py::float_ angle_tolerance,
+                                  py::float_ mag_symprec) {
+    auto dataset = spgms_get_magnetic_dataset(
+        lattice.data(), positions.data(), atom_types.data(), magmoms.data(),
+        tensor_rank, positions.n_atoms, is_axial * 1, symprec, angle_tolerance,
+        mag_symprec);
+    if (dataset == nullptr) throw Spglib_classic_exception();
     switch (int(tensor_rank)) {
         case 0:
         case 1:
             break;
         default:
-            // Invalid, return None
-            return {};
+            spg_free_magnetic_dataset(dataset);
+            auto msg = std::string("Unexpected tensor_rank value: ");
+            msg += tensor_rank;
+            throw SpglibError(msg);
     }
-    auto array = build_python_list_from_magnetic_dataset(dataset, tensor_rank);
+    auto array = MagneticDataset_to_dict(dataset, tensor_rank);
     spg_free_magnetic_dataset(dataset);
     return array;
 }
-std::optional<py::list> spglib::spacegroup_type(py::int_ hall_number) {
+py::dict spglib::spacegroup_type(py::int_ hall_number) {
     auto spg_type = spg_get_spacegroup_type(hall_number);
-    if (spg_type.number == 0) return {};
-    return build_python_list_from_spacegroup_type(spg_type);
+    if (spg_type.number == 0) throw Spglib_classic_exception();
+    return SpacegroupType_to_dict(spg_type);
 }
-std::optional<py::list> spglib::spacegroup_type_from_symmetry(
-    array_int rotations, array_double translations, array_double lattice,
-    py::float_ symprec) {
+py::dict spglib::spacegroup_type_from_symmetry(Rotations const &rotations,
+                                               Translations const &translations,
+                                               Lattice const &lattice,
+                                               py::float_ symprec) {
     auto spg_type = spg_get_spacegroup_type_from_symmetry(
-        (int (*)[3][3])rotations.data(), (double (*)[3])translations.data(),
-        rotations.shape(0), (double (*)[3])lattice.data(), symprec);
-    if (spg_type.number == 0) return {};
-    return build_python_list_from_spacegroup_type(spg_type);
+        rotations.data(), translations.data(), rotations.n_operations,
+        lattice.data(), symprec);
+    if (spg_type.number == 0) throw Spglib_classic_exception();
+    return SpacegroupType_to_dict(spg_type);
 }
-std::optional<py::list> spglib::magnetic_spacegroup_type(py::int_ uni_number) {
+py::dict spglib::magnetic_spacegroup_type(py::int_ uni_number) {
     auto msg_type = spg_get_magnetic_spacegroup_type(uni_number);
-    if (msg_type.number == 0) return {};
-    return build_python_list_from_magnetic_spacegroup_type(msg_type);
+    if (msg_type.number == 0) throw Spglib_classic_exception();
+    return MagneticSpacegroupType_to_dict(msg_type);
 }
-std::optional<py::list> spglib::magnetic_spacegroup_type_from_symmetry(
-    array_int rotations, array_double translations, array_int time_reversals,
-    array_double lattice, py::float_ symprec) {
+py::dict spglib::magnetic_spacegroup_type_from_symmetry(
+    Rotations const &rotations, Translations const &translations,
+    array_int time_reversals, Lattice const &lattice, py::float_ symprec) {
     auto msg_type = spg_get_magnetic_spacegroup_type_from_symmetry(
-        (int (*)[3][3])rotations.data(), (double (*)[3])translations.data(),
-        (int*)time_reversals.data(), time_reversals.size(),
-        (double (*)[3])lattice.data(), symprec);
-    if (msg_type.number == 0) return {};
-    return build_python_list_from_magnetic_spacegroup_type(msg_type);
+        rotations.data(), translations.data(), (int *)time_reversals.data(),
+        time_reversals.size(), lattice.data(), symprec);
+    if (msg_type.number == 0) throw Spglib_classic_exception();
+    return MagneticSpacegroupType_to_dict(msg_type);
 }
-std::optional<py::int_> spglib::symmetry_from_database(
-    array_int rotations, array_double translations, py::int_ hall_number) {
-    if (rotations.shape(0) < 192 || translations.shape(0) < 192) return {};
-    return spg_get_symmetry_from_database((int (*)[3][3])rotations.data(),
-                                          (double (*)[3])translations.data(),
-                                          hall_number);
+py::int_ spglib::symmetry_from_database(Rotations &rotations,
+                                        Translations &translations,
+                                        py::int_ hall_number) {
+    if (rotations.n_operations < 192 || translations.n_operations < 192)
+        throw Spglib_classic_exception();
+    auto val = spg_get_symmetry_from_database(rotations.data(),
+                                              translations.data(), hall_number);
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
 }
-std::optional<py::int_> spglib::magnetic_symmetry_from_database(
-    array_int rotations, array_double translations, array_int time_reversals,
-    py::int_ uni_number, py::int_ hall_number) {
-    if (rotations.shape(0) < 384 || translations.shape(0) < 384 ||
+py::int_ spglib::magnetic_symmetry_from_database(Rotations &rotations,
+                                                 Translations &translations,
+                                                 array_int time_reversals,
+                                                 py::int_ uni_number,
+                                                 py::int_ hall_number) {
+    if (rotations.n_operations < 384 || translations.n_operations < 384 ||
         time_reversals.shape(0) < 384)
-        return {};
-    return spg_get_magnetic_symmetry_from_database(
-        (int (*)[3][3])rotations.data(), (double (*)[3])translations.data(),
-        (int*)time_reversals.data(), uni_number, hall_number);
+        throw Spglib_classic_exception();
+    auto val = spg_get_magnetic_symmetry_from_database(
+        rotations.data(), translations.data(), (int *)time_reversals.data(),
+        uni_number, hall_number);
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
 }
-std::optional<py::tuple> spglib::pointgroup(array_int rotations) {
+py::tuple spglib::pointgroup(array_int rotations) {
     char symbol[6];
     array_int transf_matrix({3, 3});
     auto ptg_num =
         spg_get_pointgroup(symbol, (int (*)[3])transf_matrix.mutable_data(),
                            (int (*)[3][3])rotations.data(), rotations.shape(0));
-
+    if (ptg_num == 0) throw Spglib_classic_exception();
     py::list array(3);
     array[0] = symbol;
     array[1] = ptg_num;
     array[2] = transf_matrix;
     return array;
 }
-std::optional<py::int_> spglib::standardize_cell(
-    array_double lattice, array_double positions, array_int atom_types,
-    py::int_ num_atom, py::int_ to_primative, py::int_ no_idealize,
-    py::float_ symprec, py::float_ angle_tolerance) {
-    return spgat_standardize_cell(
-        (double (*)[3])lattice.mutable_data(),
-        (double (*)[3])positions.mutable_data(), atom_types.mutable_data(),
-        num_atom, to_primative, no_idealize, symprec, angle_tolerance);
+py::int_ spglib::standardize_cell(Lattice &lattice, Positions &positions,
+                                  array_int atom_types, py::int_ num_atom,
+                                  py::int_ to_primative, py::int_ no_idealize,
+                                  py::float_ symprec,
+                                  py::float_ angle_tolerance) {
+    auto val = spgat_standardize_cell(
+        lattice.data(), positions.data(), atom_types.mutable_data(), num_atom,
+        to_primative, no_idealize, symprec, angle_tolerance);
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
 }
-std::optional<py::int_> spglib::refine_cell(
-    array_double lattice, array_double positions, array_int atom_types,
-    py::int_ num_atom, py::float_ symprec, py::float_ angle_tolerance) {
-    return spgat_refine_cell((double (*)[3])lattice.mutable_data(),
-                             (double (*)[3])positions.mutable_data(),
-                             atom_types.mutable_data(), num_atom, symprec,
-                             angle_tolerance);
+py::int_ spglib::refine_cell(Lattice &lattice, Positions &positions,
+                             AtomTypes &atom_types, py::int_ num_atom,
+                             py::float_ symprec, py::float_ angle_tolerance) {
+    auto val =
+        spgat_refine_cell(lattice.data(), positions.data(), atom_types.data(),
+                          num_atom, symprec, angle_tolerance);
+    if (val > 0)
+        // Valid value
+        return val;
+    throw Spglib_classic_exception();
 }
-std::optional<py::int_> spglib::symmetry(
-    array_int rotations, array_double translations, array_double lattice,
-    array_double positions, array_int atom_types, py::float_ symprec,
+py::int_ spglib::symmetry(Rotations &rotations, Translations &translations,
+                          Lattice const &lattice, Positions const &positions,
+                          AtomTypes const &atom_types, py::float_ symprec,
+                          py::float_ angle_tolerance) {
+    auto val = spgat_get_symmetry(rotations.data(), translations.data(),
+                                  rotations.n_operations, lattice.data(),
+                                  positions.data(), atom_types.data(),
+                                  atom_types.n_atoms, symprec, angle_tolerance);
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
+}
+py::int_ spglib::symmetry_with_collinear_spin(
+    Rotations &rotations, Translations &translations, array_int equiv_atoms,
+    Lattice const &lattice, Positions const &positions,
+    AtomTypes const &atom_types, array_double magmoms, py::float_ symprec,
     py::float_ angle_tolerance) {
-    return spgat_get_symmetry(
-        (int (*)[3][3])rotations.mutable_data(),
-        (double (*)[3])translations.mutable_data(), rotations.shape(0),
-        (double (*)[3])lattice.data(), (double (*)[3])positions.data(),
-        atom_types.data(), atom_types.size(), symprec, angle_tolerance);
+    auto val = spgat_get_symmetry_with_collinear_spin(
+        rotations.data(), translations.data(), equiv_atoms.mutable_data(),
+        equiv_atoms.size(), lattice.data(), positions.data(), atom_types.data(),
+        magmoms.data(), atom_types.n_atoms, symprec, angle_tolerance);
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
 }
-std::optional<py::int_> spglib::symmetry_with_collinear_spin(
-    array_int rotations, array_double translations, array_int equiv_atoms,
-    array_double lattice, array_double positions, array_int atom_types,
-    array_double magmoms, py::float_ symprec, py::float_ angle_tolerance) {
-    return spgat_get_symmetry_with_collinear_spin(
-        (int (*)[3][3])rotations.mutable_data(),
-        (double (*)[3])translations.mutable_data(), equiv_atoms.mutable_data(),
-        equiv_atoms.size(), (double (*)[3])lattice.data(),
-        (double (*)[3])positions.data(), atom_types.data(), magmoms.data(),
-        atom_types.size(), symprec, angle_tolerance);
-}
-std::optional<py::int_> spglib::symmetry_with_site_tensors(
-    array_int rotations, array_double translations, array_int equiv_atoms,
-    array_double primitive_lattice, array_int spin_flips, array_double lattice,
-    array_double positions, array_int atom_types, array_double tensors,
-    py::int_ with_time_reversal, py::int_ is_axial, py::float_ symprec,
-    py::float_ angle_tolerance, py::float_ mag_symprec) {
+py::int_ spglib::symmetry_with_site_tensors(
+    Rotations &rotations, Translations &translations, array_int equiv_atoms,
+    Lattice &primitive_lattice, array_int spin_flips, Lattice const &lattice,
+    Positions const &positions, AtomTypes const &atom_types,
+    array_double tensors, py::int_ with_time_reversal, py::int_ is_axial,
+    py::float_ symprec, py::float_ angle_tolerance, py::float_ mag_symprec) {
     int tensor_rank = tensors.ndim() - 1;
-    int* spin_flips_ptr;
+    int *spin_flips_ptr;
     switch (tensor_rank) {
         case 0:
         case 1:
@@ -395,113 +524,139 @@ std::optional<py::int_> spglib::symmetry_with_site_tensors(
         default:
             spin_flips_ptr = nullptr;
     }
-    return spgms_get_symmetry_with_site_tensors(
-        (int (*)[3][3])rotations.mutable_data(),
-        (double (*)[3])translations.mutable_data(), equiv_atoms.mutable_data(),
-        (double (*)[3])primitive_lattice.mutable_data(), spin_flips_ptr,
-        rotations.shape(0), (double (*)[3])lattice.data(),
-        (double (*)[3])positions.data(), atom_types.data(), tensors.data(),
-        tensor_rank, atom_types.size(), with_time_reversal, is_axial, symprec,
+    auto val = spgms_get_symmetry_with_site_tensors(
+        rotations.data(), translations.data(), equiv_atoms.mutable_data(),
+        primitive_lattice.data(), spin_flips_ptr, rotations.n_operations,
+        lattice.data(), positions.data(), atom_types.data(), tensors.data(),
+        tensor_rank, atom_types.n_atoms, with_time_reversal, is_axial, symprec,
         angle_tolerance, mag_symprec);
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
 }
-std::optional<py::int_> spglib::primitive(array_double lattice,
-                                          array_double positions,
-                                          array_int atom_types,
-                                          py::float_ symprec,
-                                          py::float_ angle_tolerance) {
-    return spgat_find_primitive((double (*)[3])lattice.mutable_data(),
-                                (double (*)[3])positions.mutable_data(),
-                                atom_types.mutable_data(), atom_types.size(),
-                                symprec, angle_tolerance);
+py::int_ spglib::primitive(Lattice &lattice, Positions &positions,
+                           AtomTypes &atom_types, py::float_ symprec,
+                           py::float_ angle_tolerance) {
+    auto val = spgat_find_primitive(lattice.data(), positions.data(),
+                                    atom_types.data(), atom_types.n_atoms,
+                                    symprec, angle_tolerance);
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
 }
-std::optional<py::int_> spglib::grid_point_from_address(array_int grid_address,
-                                                        array_int mesh) {
+py::int_ spglib::grid_point_from_address(array_int grid_address,
+                                         array_int mesh) {
+    // TODO: Throw if input is unexpected
+    // Otherwise does not seem to have errors associated.
+    // Also this is not generally exposed, maybe get rid of it?
     return spg_get_dense_grid_point_from_address(grid_address.data(),
                                                  mesh.data());
 }
-std::optional<py::int_> spglib::ir_reciprocal_mesh(
+py::int_ spglib::ir_reciprocal_mesh(
     array_int grid_address, array_int grid_mapping_table, array_int mesh,
-    array_int is_shift, py::int_ is_time_reversal, array_double lattice,
-    array_double positions, array_int atom_types, py::float_ symprec) {
-    return spg_get_ir_reciprocal_mesh(
+    array_int is_shift, py::int_ is_time_reversal, Lattice const &lattice,
+    Positions const &positions, AtomTypes const &atom_types,
+    py::float_ symprec) {
+    auto val = spg_get_ir_reciprocal_mesh(
         (int (*)[3])grid_address.mutable_data(),
         grid_mapping_table.mutable_data(), mesh.data(), is_shift.data(),
-        is_time_reversal, (double (*)[3])lattice.data(),
-        (double (*)[3])positions.data(), atom_types.data(), atom_types.size(),
-        symprec);
+        is_time_reversal, lattice.data(), positions.data(), atom_types.data(),
+        atom_types.n_atoms, symprec);
+    if (val > 0)
+        // Valid value
+        return val;
+    throw Spglib_classic_exception();
 }
-std::optional<py::int_> spglib::ir_reciprocal_mesh(
+py::int_ spglib::ir_reciprocal_mesh(
     array_int grid_address, array_size_t grid_mapping_table, array_int mesh,
-    array_int is_shift, py::int_ is_time_reversal, array_double lattice,
-    array_double positions, array_int atom_types, py::float_ symprec) {
-    return spg_get_dense_ir_reciprocal_mesh(
+    array_int is_shift, py::int_ is_time_reversal, Lattice const &lattice,
+    Positions const &positions, AtomTypes const &atom_types,
+    py::float_ symprec) {
+    auto val = spg_get_dense_ir_reciprocal_mesh(
         (int (*)[3])grid_address.mutable_data(),
         grid_mapping_table.mutable_data(), mesh.data(), is_shift.data(),
-        is_time_reversal, (double (*)[3])lattice.data(),
-        (double (*)[3])positions.data(), atom_types.data(), atom_types.size(),
-        symprec);
+        is_time_reversal, lattice.data(), positions.data(), atom_types.data(),
+        atom_types.n_atoms, symprec);
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
 }
-std::optional<py::int_> spglib::stabilized_reciprocal_mesh(
-    array_int grid_address, array_int grid_mapping_table, array_int mesh,
-    array_int is_shift, py::int_ is_time_reversal, array_int rotations,
-    array_double qpoints) {
-    return spg_get_stabilized_reciprocal_mesh(
+py::int_ spglib::stabilized_reciprocal_mesh(array_int grid_address,
+                                            array_int grid_mapping_table,
+                                            array_int mesh, array_int is_shift,
+                                            py::int_ is_time_reversal,
+                                            Rotations const &rotations,
+                                            array_double qpoints) {
+    auto val = spg_get_stabilized_reciprocal_mesh(
         (int (*)[3])grid_address.mutable_data(),
         grid_mapping_table.mutable_data(), mesh.data(), is_shift.data(),
-        is_time_reversal, rotations.shape(0), (int (*)[3][3])rotations.data(),
+        is_time_reversal, rotations.n_operations, rotations.data(),
         qpoints.shape(0), (double (*)[3])qpoints.data());
+    if (val > 0)
+        // Valid value, did not error
+        return val;
+    throw Spglib_classic_exception();
 }
-std::optional<py::int_> spglib::stabilized_reciprocal_mesh(
-    array_int grid_address, array_size_t grid_mapping_table, array_int mesh,
-    array_int is_shift, py::int_ is_time_reversal, array_int rotations,
-    array_double qpoints) {
-    return spg_get_dense_stabilized_reciprocal_mesh(
+py::int_ spglib::stabilized_reciprocal_mesh(array_int grid_address,
+                                            array_size_t grid_mapping_table,
+                                            array_int mesh, array_int is_shift,
+                                            py::int_ is_time_reversal,
+                                            Rotations const &rotations,
+                                            array_double qpoints) {
+    auto val = spg_get_dense_stabilized_reciprocal_mesh(
         (int (*)[3])grid_address.mutable_data(),
         grid_mapping_table.mutable_data(), mesh.data(), is_shift.data(),
-        is_time_reversal, rotations.shape(0), (int (*)[3][3])rotations.data(),
+        is_time_reversal, rotations.n_operations, rotations.data(),
         qpoints.shape(0), (double (*)[3])qpoints.data());
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
 }
 void spglib::grid_points_by_rotations(array_size_t rot_grid_points,
                                       array_int address_orig,
-                                      array_int rot_reciprocal, array_int mesh,
-                                      array_int is_shift) {
+                                      Rotations const &rot_reciprocal,
+                                      array_int mesh, array_int is_shift) {
+    // TODO: Throw if input is unexpected
+    // Otherwise does not seem to have errors associated.
     spg_get_dense_grid_points_by_rotations(
         rot_grid_points.mutable_data(), address_orig.data(),
-        rot_reciprocal.shape(0), (int (*)[3][3])rot_reciprocal.data(),
-        mesh.data(), is_shift.data());
+        rot_reciprocal.n_operations, rot_reciprocal.data(), mesh.data(),
+        is_shift.data());
 }
 void spglib::BZ_grid_points_by_rotations(array_size_t rot_grid_points,
                                          array_int address_orig,
-                                         array_int rot_reciprocal,
+                                         Rotations const &rot_reciprocal,
                                          array_int mesh, array_int is_shift,
                                          array_size_t bz_map) {
+    // TODO: Throw if input is unexpected
+    // Otherwise does not seem to have errors associated.
     spg_get_dense_BZ_grid_points_by_rotations(
         rot_grid_points.mutable_data(), address_orig.data(),
-        rot_reciprocal.shape(0), (int (*)[3][3])rot_reciprocal.data(),
-        mesh.data(), is_shift.data(), bz_map.data());
+        rot_reciprocal.n_operations, rot_reciprocal.data(), mesh.data(),
+        is_shift.data(), bz_map.data());
 }
-std::optional<py::int_> spglib::BZ_grid_address(
-    array_int bz_grid_address, array_size_t bz_map, array_int grid_address,
-    array_int mesh, array_double reciprocal_lattice, array_int is_shift) {
+py::int_ spglib::BZ_grid_address(array_int bz_grid_address, array_size_t bz_map,
+                                 array_int grid_address, array_int mesh,
+                                 Lattice const &reciprocal_lattice,
+                                 array_int is_shift) {
+    // TODO: Throw if input is unexpected
+    // Otherwise does not seem to have errors associated.
     return spg_relocate_dense_BZ_grid_address(
         (int (*)[3])bz_grid_address.mutable_data(), bz_map.mutable_data(),
-        (int (*)[3])grid_address.data(), mesh.data(),
-        (double (*)[3])reciprocal_lattice.data(), is_shift.data());
+        (int (*)[3])grid_address.data(), mesh.data(), reciprocal_lattice.data(),
+        is_shift.data());
 }
-std::optional<py::int_> spglib::delaunay_reduce(array_double lattice,
-                                                py::float_ symprec) {
-    return spg_delaunay_reduce((double (*)[3])lattice.mutable_data(), symprec);
+py::int_ spglib::delaunay_reduce(Lattice &lattice, py::float_ symprec) {
+    auto val = spg_delaunay_reduce(lattice.data(), symprec);
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
 }
-std::optional<py::int_> spglib::niggli_reduce(array_double lattice,
-                                              py::float_ eps) {
-    return spg_niggli_reduce((double (*)[3])lattice.mutable_data(), eps);
+py::int_ spglib::niggli_reduce(Lattice &lattice, py::float_ eps) {
+    auto val = spg_niggli_reduce(lattice.data(), eps);
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
 }
-std::optional<py::int_> spglib::hall_number_from_symmetry(
-    array_int rotations, array_double translations, py::float_ symprec) {
-    return spg_get_hall_number_from_symmetry((int (*)[3][3])rotations.data(),
-                                             (double (*)[3])translations.data(),
-                                             rotations.shape(0), symprec);
-}
-py::str spglib::error_message() {
-    return spg_get_error_message(spg_get_error_code());
+py::int_ spglib::hall_number_from_symmetry(Rotations const &rotations,
+                                           Translations const &translations,
+                                           py::float_ symprec) {
+    auto val = spg_get_hall_number_from_symmetry(
+        rotations.data(), translations.data(), rotations.n_operations, symprec);
+    if (val == 0) throw Spglib_classic_exception();
+    return val;
 }

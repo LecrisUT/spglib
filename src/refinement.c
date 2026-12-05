@@ -89,9 +89,6 @@ static Symmetry *get_symmetry_in_original_cell(int const t_mat[3][3],
 static Symmetry *copy_symmetry_upon_lattice_points(VecDBL const *pure_trans,
                                                    Symmetry const *t_sym,
                                                    int const aperiodic_axis);
-static void measure_rigid_rotation(double rotation[3][3],
-                                   double const bravais_lattice[3][3],
-                                   double const std_lattice[3][3]);
 static void get_orthonormal_basis(double basis[3][3],
                                   double const lattice[3][3]);
 static int const identity[3][3] = {
@@ -181,8 +178,8 @@ ExactStructure *ref_get_exact_structure_and_symmetry(Spacegroup *spacegroup,
         goto err;
     }
 
-    measure_rigid_rotation(rotation, spacegroup->bravais_lattice,
-                           bravais->lattice);
+    ref_measure_rigid_rotation(rotation, spacegroup->bravais_lattice,
+                               bravais->lattice);
 
     exact_structure->bravais = bravais;
     exact_structure->symmetry = symmetry;
@@ -253,6 +250,11 @@ void ref_free_exact_structure(ExactStructure *exstr) {
         }
         free(exstr);
     }
+}
+
+Symmetry *ref_get_primitive_symmetry(double const t_mat[3][3],
+                                     Symmetry const *sym) {
+    return get_primitive_db_symmetry(t_mat, sym);
 }
 
 /* Return NULL if failed */
@@ -1278,7 +1280,7 @@ static VecDBL *remove_overlapping_lattice_points(double const lattice[3][3],
     return pure_trans;
 }
 
-/* Return NULL if failed */
+// Return NULL if failed
 static Symmetry *get_symmetry_in_original_cell(int const t_mat[3][3],
                                                double const inv_tmat[3][3],
                                                double const lattice[3][3],
@@ -1296,18 +1298,18 @@ static Symmetry *get_symmetry_in_original_cell(int const t_mat[3][3],
         return NULL;
     }
 
-    /* transform symmetry operations of primitive cell to those of original */
+    // transform symmetry operations of primitive cell to those of original
     size_sym_orig = 0;
     for (i = 0; i < prim_sym->size; i++) {
         /* R' = T^-1*R*T */
         mat_multiply_matrix_di3(tmp_mat, inv_tmat, prim_sym->rot[i]);
         mat_multiply_matrix_di3(tmp_rot_d, tmp_mat, t_mat);
 
-        /* In spglib, symmetry of supercell is defined by the set of symmetry */
-        /* operations that are searched among supercell lattice point group */
-        /* operations. The supercell lattice may be made by breaking the */
-        /* unit cell lattice symmetry. In this case, a part of symmetry */
-        /* operations is discarded. */
+        // In spglib, symmetry of supercell is defined by the set of symmetry
+        // operations that are searched among supercell lattice point group
+        // operations. The supercell lattice may be made by breaking the unit
+        // cell lattice symmetry. In this case, a part of symmetry operations is
+        // discarded.
         mat_cast_matrix_3d_to_3i(tmp_rot_i, tmp_rot_d);
         mat_multiply_matrix_di3(tmp_lat_i, lattice, tmp_rot_i);
         mat_multiply_matrix_d3(tmp_lat_d, lattice, tmp_rot_d);
@@ -1379,8 +1381,8 @@ static Symmetry *copy_symmetry_upon_lattice_points(VecDBL const *pure_trans,
     return symmetry;
 }
 
-/* spacegroup->bravais_lattice and spacegroup->origin_shift are overwritten */
-/* by refined ones. Return 0 if failed. */
+// spacegroup->bravais_lattice and spacegroup->origin_shift are overwritten by
+// refined ones. Return 0 if failed.
 int ref_find_similar_bravais_lattice(Spacegroup *spacegroup,
                                      double const symprec) {
     int i, j, k, rot_i, lattice_rank;
@@ -1434,22 +1436,27 @@ int ref_find_similar_bravais_lattice(Spacegroup *spacegroup,
         }
     }
 
-    /* Given a symmetry operation (W, w), Which is that for */
-    /* standardized system, i.e., (a_s, b_s, c_s) and x_s = (P, p)x, */
-    /* we view this as change of basis, i.e., inverse of it. */
-    /* (W, w)^-1 = (W^-1, -W^-1 w) because */
-    /* (W, w)x = x~ -> W^-1 x~ - W^-1 w = (W^-1, -W^-1 w)x~ = x. */
-    /* */
-    /* We can check this geometrically. */
-    /* Basis vectors are rotated and its origin is shifted by W and w. */
-    /* (a_s, b_s, c_s) W = (a_s', b_s', c_s') */
-    /* The shift is measured in the coordinated before rotation. */
-    /* Therefore */
-    /* (a_s, b_s, c_s) w = (a_s', b_s', c_s') w' -> w' = W^-1 w. */
-    /* From the definition of transformation, we have (W^-1, -W^-1 w). */
-    /* From x_s = (P, p) x and x_s' = (W^-1, -W^-1 w) x_s. */
-    /* Finally, */
-    /* (W^-1, -W^-1 w)(P, p) x = W^-1Px+W^-1p-W^-1w = (W^-1P, W^-1p-W^-1w) */
+    // Given a symmetry operation (W, w), Which is that for standardized system,
+    // i.e., (a_s, b_s, c_s) and x_s = (P, p)x, we view this as change of basis,
+    // i.e., inverse of it.
+    //
+    // (W, w)^-1 = (W^-1, -W^-1 w) because
+    //
+    // (W, w)x = x~ -> W^-1 x~ - W^-1 w = (W^-1, -W^-1 w)x~ = x.
+    //
+    // We can check this geometrically. Basis vectors are rotated and its origin
+    // is shifted by W and w.
+    //
+    // (a_s, b_s, c_s) W = (a_s', b_s', c_s')
+    //
+    // The shift is measured in the coordinated before rotation. Therefore
+    //
+    // (a_s, b_s, c_s) w = (a_s', b_s', c_s') w' -> w' = W^-1 w.
+    //
+    // From the definition of transformation, we have (W^-1, -W^-1 w). From x_s
+    // = (P, p) x and x_s' = (W^-1, -W^-1 w) x_s. Finally,
+    //
+    // (W^-1, -W^-1 w)(P, p) x = W^-1Px+W^-1p-W^-1w = (W^-1P, W^-1p-W^-1w)
     min_length = 2;
     lattice_rank = spacegroup->hall_number > 0 ? 3 : 2;
     if (rot_i > -1) {
@@ -1488,9 +1495,9 @@ int ref_find_similar_bravais_lattice(Spacegroup *spacegroup,
 }
 
 /* Calculate `rotation` s.t. std_lattice = rotation @ bravais_lattice */
-static void measure_rigid_rotation(double rotation[3][3],
-                                   double const bravais_lattice[3][3],
-                                   double const std_lattice[3][3]) {
+void ref_measure_rigid_rotation(double rotation[3][3],
+                                double const bravais_lattice[3][3],
+                                double const std_lattice[3][3]) {
     /* (a_s^ideal, b_s^ideal, c_s^ideal) = R(a_s, b_s, c_s) */
     double brv_basis[3][3], std_basis[3][3], inv_brv_basis[3][3];
 

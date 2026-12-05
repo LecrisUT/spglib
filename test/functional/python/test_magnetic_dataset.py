@@ -1,13 +1,171 @@
 from __future__ import annotations
 
+from itertools import product
+
 import numpy as np
+import pytest
 from spglib import (
     SpglibMagneticDataset,
     get_magnetic_spacegroup_type_from_symmetry,
     get_magnetic_symmetry,
     get_magnetic_symmetry_dataset,
+    get_magnetic_symmetry_from_database,
     get_symmetry_dataset,
 )
+
+
+@pytest.fixture(
+    params=[
+        (uni_number, anti_translation, hall_number, axes)
+        for uni_number, anti_translation in [
+            (282, (0, 0, 0.5)),
+            (283, (0.5, 0, 0)),
+            (284, (0, 0.5, 0.5)),
+        ]
+        for hall_number, axes in [
+            (182, (0, 1, 2)),  # Ccc2, abc
+            (183, (2, 0, 1)),  # A2aa, cab
+            (184, (1, 2, 0)),  # Bb2b, bca
+        ]
+    ],
+    ids=lambda param: f"uni-{param[0]}-hall-{param[2]}",
+)
+def ccc2_type4_operations(request):
+    """Construct BNS 37.184-37.186 independently of the operation database."""
+    uni_number, anti_translation, hall_number, axes = request.param
+    rotations, translations, time_reversals = [], [], []
+    # Unprimed generators: 2z, a c-glide normal to x, and C centering.
+    # Only the additional anti-translation carries time reversal.
+    for twofold, glide, centering, time_reversal in product(range(2), repeat=4):
+        rotation = np.diag([(-1) ** (twofold + glide), (-1) ** twofold, 1])
+        translation = np.array([centering / 2, centering / 2, glide / 2])
+        translation += time_reversal * np.array(anti_translation)
+        rotations.append(rotation[np.ix_(axes, axes)])
+        translations.append(translation[list(axes)] % 1)
+        time_reversals.append(time_reversal)
+    return (
+        uni_number,
+        hall_number,
+        np.array(rotations),
+        np.array(translations),
+        np.array(time_reversals),
+    )
+
+
+def test_ccc2_type4_database(ccc2_type4_operations):
+    """Check every affected setting and its magnetic type round trip (#633)."""
+    uni_number, hall_number, rotations, translations, time_reversals = (
+        ccc2_type4_operations
+    )
+    symmetry = get_magnetic_symmetry_from_database(uni_number, hall_number)
+    assert len(symmetry["rotations"]) == 16
+
+    def operation_set(rotations, translations, time_reversals):
+        return {
+            (tuple(rotation.ravel()), tuple(translation % 1), int(time_reversal))
+            for rotation, translation, time_reversal in zip(
+                rotations, translations, time_reversals
+            )
+        }
+
+    assert operation_set(**symmetry) == operation_set(
+        rotations, translations, time_reversals
+    )
+    msg_type = get_magnetic_spacegroup_type_from_symmetry(**symmetry)
+    assert msg_type.uni_number == uni_number
+
+
+def test_ccc2_type4_dataset(ccc2_type4_operations):
+    """Identify structures generated from the corrected Ccc2 operations (#633)."""
+    uni_number, _, rotations, translations, time_reversals = ccc2_type4_operations
+    positions, numbers, magmoms = [], [], []
+    # Two generic orbits avoid accidental additional symmetries.
+    for species, position, moment in [
+        (1, [0.137, 0.219, 0.317], [0.41, 0.53, 0.67]),
+        (2, [0.271, 0.113, 0.419], [0.37, -0.61, 0.43]),
+    ]:
+        for rotation, translation, time_reversal in zip(
+            rotations, translations, time_reversals
+        ):
+            positions.append((rotation @ position + translation) % 1)
+            numbers.append(species)
+            magmoms.append(
+                (-1) ** time_reversal * np.linalg.det(rotation) * (rotation @ moment)
+            )
+    # Exercise a nonstandard origin as well as the three axis settings.
+    positions = (np.array(positions) + [0.173, 0.287, 0.391]) % 1
+    lattice = np.diag([4.0, 5.0, 6.0])
+    dataset = get_magnetic_symmetry_dataset((lattice, positions, numbers, magmoms))
+    assert dataset.uni_number == uni_number
+    assert dataset.msg_type == 4
+    assert dataset.n_operations == 16
+    _check_magnetic_spacegroup_type(dataset, lattice, uni_number)
+
+
+@pytest.mark.parametrize(
+    "uni_number, centering, glide",
+    [
+        (101, "P", (0, 0, 0)),  # P2'2'2
+        (178, "P", (0, 0, 0.5)),  # Pc'c2'
+        (235, "P", (0.5, 0.5, 0)),  # Pb'a2'
+        (256, "P", (0.5, 0.5, 0.5)),  # Pn'n2'
+        (265, "C", (0, 0, 0)),  # Cm'm2'
+        (280, "C", (0, 0, 0.5)),  # Cc'c2'
+        (319, "F", (0, 0, 0)),  # Fm'm2'
+        (324, "F", (0.25, 0.25, 0.25)),  # Fd'd2'
+        (329, "I", (0, 0, 0)),  # Im'm2'
+    ],
+)
+def test_orthorhombic_bns_priming(uni_number, centering, glide):
+    """Compare the standard-setting operations with the ISO-MAG BNS table (#658)."""
+    zero = (0, 0, 0)
+    shifts = {
+        "P": [zero],
+        "C": [zero, (0.5, 0.5, 0)],
+        "F": [zero, (0, 0.5, 0.5), (0.5, 0, 0.5), (0.5, 0.5, 0)],
+        "I": [zero, (0.5, 0.5, 0.5)],
+    }
+    # https://iso.byu.edu/magnetic_table_bns.txt
+    if uni_number == 101:
+        representatives = [
+            ((1, 1, 1), zero, 0),
+            ((1, -1, -1), zero, 1),
+            ((-1, 1, -1), zero, 1),
+            ((-1, -1, 1), zero, 0),
+        ]
+    else:
+        representatives = [
+            ((1, 1, 1), zero, 0),
+            ((-1, -1, 1), zero, 1),
+            ((-1, 1, 1), glide, 1),
+            ((1, -1, 1), glide, 0),
+        ]
+    expected = {
+        (tuple(np.diag(diagonal).ravel()), tuple((np.array(t) + shift) % 1), prime)
+        for diagonal, t, prime in representatives
+        for shift in shifts[centering]
+    }
+    symmetry = get_magnetic_symmetry_from_database(uni_number)
+    actual = {
+        (tuple(r.ravel()), tuple(t % 1), prime)
+        for r, t, prime in zip(
+            symmetry["rotations"], symmetry["translations"], symmetry["time_reversals"]
+        )
+    }
+    assert len(symmetry["rotations"]) == len(expected)
+    assert actual == expected
+
+
+@pytest.mark.parametrize("unprimed_axis", [0, 1, 2])
+def test_identify_p222_with_two_primed_axes(unprimed_axis):
+    """Any choice of the unprimed twofold axis identifies BNS 16.3."""
+    rotations = [np.diag(d) for d in [(1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1)]]
+    time_reversals = [0, 1, 1, 1]
+    time_reversals[1 + unprimed_axis] = 0
+    msg_type = get_magnetic_spacegroup_type_from_symmetry(
+        rotations, np.zeros((4, 3)), time_reversals
+    )
+    assert msg_type.uni_number == 101
 
 
 def _check_magnetic_spacegroup_type(
@@ -152,8 +310,9 @@ def test_monoclinic():
         dataset.transformation_matrix,
         np.array([[0, 1, 0], [0, 0, 1], [1, 0, 0]]),
     )
-    assert np.allclose(dataset.std_rotation_matrix, np.eye(3))
-    std_lattice_expect = np.array([[0, b, 0], [0, 0, c], [a, 0, 0]])  # unique-axis
+    std_rotation_expect = np.array([[0, 1, 0], [0, 0, 1], [1, 0, 0]])
+    assert np.allclose(dataset.std_rotation_matrix, std_rotation_expect)
+    std_lattice_expect = np.diag([b, c, a])
     assert np.allclose(dataset.std_lattice, std_lattice_expect)
     std_positions_expect = np.array(
         [
@@ -168,7 +327,7 @@ def test_monoclinic():
         ],
     )
     assert np.allclose(dataset.std_positions, std_positions_expect)
-    assert np.allclose(dataset.std_tensors, magmoms)
+    assert np.allclose(dataset.std_tensors, magmoms[:, [1, 2, 0]])
 
     _check_magnetic_spacegroup_type(dataset, lattice, uni_number)
 
@@ -683,6 +842,100 @@ def test_std_rotation():
     assert np.allclose(dataset_msg.std_rotation_matrix, rigid_rotation.T)
 
 
+def _check_std_rotation(dataset, lattice, magmoms):
+    """std_rotation_matrix is a proper rotation applied to lattice and tensors."""
+    rotation = dataset.std_rotation_matrix
+    np.testing.assert_allclose(rotation @ rotation.T, np.eye(3), atol=1e-12)
+    np.testing.assert_allclose(np.linalg.det(rotation), 1, atol=1e-12)
+    std_lattice = (
+        rotation @ np.transpose(lattice) @ np.linalg.inv(dataset.transformation_matrix)
+    ).T
+    np.testing.assert_allclose(dataset.std_lattice, std_lattice, atol=1e-12)
+    np.testing.assert_allclose(
+        np.linalg.norm(dataset.std_tensors, axis=1),
+        np.linalg.norm(magmoms, axis=1),
+        atol=1e-12,
+    )
+
+
+def test_magnetic_std_rotation():
+    """Standardize the Cartesian frame of a rotated Pmmm 1a cell (#641)."""
+    rigid_rotation = np.array([[1, 0, 0], [0, 3 / 5, -4 / 5], [0, 4 / 5, 3 / 5]])
+    std_lattice = np.diag([3.0, 4.0, 5.0])
+    lattice = std_lattice @ rigid_rotation.T
+    magmoms = np.array([[0.0, 0.0, 1.0]]) @ rigid_rotation.T
+    dataset = get_magnetic_symmetry_dataset((lattice, [[0, 0, 0]], [1], magmoms))
+
+    assert dataset.hall_number == 227
+    assert dataset.msg_type == 3
+    assert dataset.n_operations == 8
+    assert dataset.n_std_atoms == 1
+    np.testing.assert_allclose(dataset.transformation_matrix, np.eye(3), atol=1e-12)
+    np.testing.assert_allclose(dataset.origin_shift, [0, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(dataset.std_lattice, std_lattice, atol=1e-12, rtol=0)
+    np.testing.assert_allclose(
+        dataset.std_rotation_matrix, rigid_rotation.T, atol=1e-12, rtol=0
+    )
+    np.testing.assert_allclose(dataset.std_tensors, [[0, 0, 1]], atol=1e-12, rtol=0)
+    _check_std_rotation(dataset, lattice, magmoms)
+
+
+def test_magnetic_std_rotation_with_basis_change():
+    """Rotation stays orthogonal when the UNI setting permutes the axes."""
+    lattice = np.diag([3.0, 4.0, 5.0])
+    magmoms = np.array([[1.0, 0.0, 0.0]])
+    dataset = get_magnetic_symmetry_dataset((lattice, [[0, 0, 0]], [1], magmoms))
+
+    assert dataset.hall_number == 227
+    assert dataset.msg_type == 3
+    assert not np.allclose(dataset.transformation_matrix, np.eye(3))
+    # a_std, b_std, c_std are the input b, c, a up to sign
+    np.testing.assert_allclose(
+        np.abs(dataset.transformation_matrix),
+        [[0, 1, 0], [0, 0, 1], [1, 0, 0]],
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        dataset.std_lattice, np.diag([4.0, 5.0, 3.0]), atol=1e-12
+    )
+    np.testing.assert_allclose(dataset.std_tensors, [[0, 0, 1]], atol=1e-12)
+    _check_std_rotation(dataset, lattice, magmoms)
+
+
+@pytest.mark.parametrize("distortion", [0, 1e-4])
+@pytest.mark.parametrize("axis", [0, 1, 2])
+@pytest.mark.parametrize("rotated", [False, True])
+def test_magnetic_std_rotation_orientation(rotated, axis, distortion):
+    """Idealization aligns axes without scaling or shearing the rotation."""
+    rigid_rotation = np.array([[1, 0, 0], [0, 3 / 5, -4 / 5], [0, 4 / 5, 3 / 5]])
+    if not rotated:
+        rigid_rotation = np.eye(3)
+    std_lattice = np.diag([3.0, 4.0, 5.0])
+    strain = distortion * np.array([[1, 2, -1], [2, -1, 1], [-1, 1, 2]])
+    lattice = std_lattice @ (np.eye(3) + strain) @ rigid_rotation.T
+    magmom = np.eye(3)[axis]
+    magmoms = np.array([magmom]) @ rigid_rotation.T
+    dataset = get_magnetic_symmetry_dataset(
+        (lattice, [[0, 0, 0]], [1], magmoms), symprec=1e-2
+    )
+
+    assert dataset.hall_number == 227
+    assert dataset.msg_type == 3
+    _check_std_rotation(dataset, lattice, magmoms)
+
+    # The UNI setting is a signed permutation of the input axes, so the
+    # standardized axes and moment follow it.
+    tmat = dataset.transformation_matrix
+    atol = 1e-12 if distortion == 0 else 10 * distortion
+    np.testing.assert_allclose(
+        dataset.std_rotation_matrix, tmat @ rigid_rotation.T, atol=atol
+    )
+    np.testing.assert_allclose(
+        dataset.std_lattice, tmat @ std_lattice @ tmat.T, atol=atol * 5
+    )
+    np.testing.assert_allclose(dataset.std_tensors, [tmat @ magmom], atol=atol)
+
+
 def test_primitive_lattice():
     # https://github.com/spglib/spglib/issues/370
     lattice = np.array(
@@ -716,3 +969,129 @@ def test_primitive_lattice():
         (lattice, positions, numbers, magmoms),
     )["primitive_lattice"]
     assert np.allclose(primitive_lattice1, primitive_lattice2)
+
+
+def test_better_choice_of_orientation():
+    """Check standardized cell is recovered by tmat and origin shift.
+
+    This test also examines the nice orientation of the standardized cell.
+
+    """
+    a = 5.6903014761756712
+    lattice = np.diag([a, a, a])
+    positions = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.5, 0.5],
+            [0.5, 0.0, 0.5],
+            [0.5, 0.5, 0.0],
+            [0.5, 0.5, 0.5],
+            [0.5, 0.0, 0.0],
+            [0.0, 0.5, 0.0],
+            [0.0, 0.0, 0.5],
+        ]
+    )
+    shift = [0.1, 0.2, 0.3]
+    positions += shift
+    numbers = np.array([1, 1, 1, 1, 2, 2, 2, 2])
+    magmoms = np.array([1, 1, 1, 1, -1, -1, -1, -1])
+    dataset = get_magnetic_symmetry_dataset((lattice, positions, numbers, magmoms))
+
+    tmat = dataset.transformation_matrix
+    origin_shift = dataset.origin_shift
+    std_lattice = np.linalg.inv(tmat).T @ lattice
+    std_positions = positions @ tmat.T + origin_shift
+    std_positions -= np.rint(std_positions)
+    std_positions += np.where(std_positions < -1e-8, 1, 0)
+
+    # _show_structure(
+    #     dataset.std_lattice,
+    #     dataset.std_positions,
+    #     dataset.std_types,
+    #     dataset.std_tensors,
+    # )
+    # _show_structure(std_lattice, std_positions, numbers, magmoms)
+
+    np.testing.assert_allclose(std_lattice, dataset.std_lattice)
+    indices = []
+    for pos in std_positions:
+        diff = dataset.std_positions - pos
+        diff -= np.rint(diff)
+        dist = np.linalg.norm(diff, axis=1)
+        indices.append(np.where(dist < 1e-8)[0][0])
+    np.testing.assert_array_equal(numbers, dataset.std_types[indices])
+    np.testing.assert_allclose(magmoms, dataset.std_tensors[indices])
+
+    # check orientation
+    np.testing.assert_allclose(std_lattice, lattice)
+
+
+# def _show_structure(
+#     lattice: NDArray, positions: NDArray, types: NDArray, magmoms: NDArray
+# ):
+#     print("")
+#     for axis, v in zip(("a", "b", "c"), lattice):
+#         print(f"{axis}: {v[0]:12.8f} {v[1]:12.8f} {v[2]:12.8f}")
+#     print()
+#     for n, pos, mom in zip(types, positions, magmoms):
+#         print(f"{n}: {pos[0]:12.8f} {pos[1]:12.8f} {pos[2]:12.8f} {mom:12.8f}")
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_magnetic_dataset_oblique_primitive_ni(rotated):
+    """Changing the primitive basis does not change ferromagnetic Ni's MSG."""
+    lattice = np.array([[0.0, 2, 2], [2, 0, 2], [2, 2, 0]])
+    basis_change = np.array([[1, 0, 2], [0, 1, 0], [0, 0, 1]])
+    rigid_rotation = np.array([[1, 0, 0], [0, 3 / 5, -4 / 5], [0, 4 / 5, 3 / 5]])
+    if not rotated:
+        rigid_rotation = np.eye(3)
+    lattice = basis_change @ lattice @ rigid_rotation.T
+    magmoms = np.array([[0.0, 0, 1]]) @ rigid_rotation.T
+    cell = (lattice, [[0, 0, 0]], [28], magmoms)
+    symmetry = get_magnetic_symmetry(cell)
+    assert len(symmetry["rotations"]) == 16
+
+    dataset = get_magnetic_symmetry_dataset(cell)
+    assert dataset.uni_number == 1197  # I4/mm'm', BNS 139.537
+    assert dataset.msg_type == 3
+    assert dataset.n_operations == 16
+    _check_magnetic_spacegroup_type(dataset, lattice, 1197)
+    rotation = dataset.std_rotation_matrix
+    np.testing.assert_allclose(rotation @ rotation.T, np.eye(3), atol=1e-12)
+    np.testing.assert_allclose(np.linalg.det(rotation), 1, atol=1e-12)
+    np.testing.assert_allclose(
+        dataset.std_lattice,
+        (rotation @ lattice.T @ np.linalg.inv(dataset.transformation_matrix)).T,
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        dataset.std_tensors,
+        np.tile(magmoms @ rotation.T, (dataset.n_std_atoms, 1)),
+        atol=1e-12,
+    )
+
+
+@pytest.mark.parametrize("collinear, uni_number", [(False, 69), (True, 65)])
+def test_magnetic_dataset_ase_ni311_surface(collinear, uni_number):
+    """Identify the oblique cell produced by ASE's general surface builder."""
+    # surface(bulk("Ni", "fcc", a=3.52), (3, 1, 1), 3,
+    #         vacuum=10, periodic=True), with moments along the surface normal.
+    lattice = np.array(
+        [
+            [6.585317000722137, 0, 0],
+            [1.4111393572976008, 2.0503379512377258, 0],
+            [0, 0, 21.615086766448755],
+        ]
+    )
+    positions = np.array(
+        [
+            [0, 0, 0.4626398268973013],
+            [0.631578947368421, 0.05263157894736842, 0.5],
+            [0.26315789473684215, 0.10526315789473684, 0.5373601731026987],
+        ]
+    )
+    magmoms = np.ones(3) if collinear else np.tile([0.0, 0, 1], (3, 1))
+    dataset = get_magnetic_symmetry_dataset((lattice, positions, [28] * 3, magmoms))
+    assert dataset.uni_number == uni_number
+    assert dataset.n_operations == 4
+    _check_magnetic_spacegroup_type(dataset, lattice, uni_number)

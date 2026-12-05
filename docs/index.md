@@ -10,6 +10,7 @@ hidden:
    Spglib dataset <dataset>
    Magnetic spglib dataset (Experimental) <magnetic_dataset>
    Variables <variable>
+exceptions/index
    Spglib for Python <python-interface>
    Rust, Fortran, and Ruby interfaces <interface>
    Definitions and conventions <definition>
@@ -22,6 +23,11 @@ hidden:
 Spglib is a library for finding and handling crystal symmetries
 written in C. There are the [python](python-interface.md),
 {ref}`fortran, rust, and ruby <interfaces>` interfaces.
+
+Spglib is in maintenance mode. [moyo](https://github.com/spglib/moyo) is an actively
+developed crystal symmetry finder maintained by one of spglib's developers. It is
+written in Rust, with Python, C, Fortran, and JavaScript interfaces. See the
+[moyo documentation](https://spglib.github.io/moyo/) for installation and usage.
 
 The detailed algorithm of spglib is described the following text:
 
@@ -37,7 +43,7 @@ The detailed algorithm of spglib is described the following text:
 ## Requirements
 
 - C standard: As of version 2.1.0, Spglib explicitly enforces a minimum standard of
-  [C11](https://en.cppreference.com/w/c/11.html)
+  [C11](https://en.cppreference.com/c/11)
 
 ## Features
 

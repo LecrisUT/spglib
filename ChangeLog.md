@@ -13,7 +13,68 @@ GitHub release pages and in the git history.
 
 ### Python API
 
+- Reject `numbers` inputs that are not one-dimensional array-likes of integers,
+  including integer-valued floating-point arrays, before conversion to C integers.
+- Include NumPy array types in the `Lattice`, `Positions`, `Numbers`, and `Magmoms`
+  input annotations.
+
+### Fixes
+
+- Correct forwarding of the Fortran stabilized reciprocal mesh arguments
+  while preserving the existing Fortran call signature.
+- Update and clear the Python legacy error message after API calls.
+- Reject incompatible axis lengths before enumerating lattice symmetry
+  candidates, preserving the returned operations and their order.
+- Avoid requiring a target Python interpreter when cross-compiling the Python
+  bindings.
+- Apply the Cartesian standardization rotation in magnetic datasets.
+  `std_rotation_matrix` is now a proper rotation in the standardized setting, and
+  `std_lattice` and `std_tensors` follow the documented idealized orientation.
+- Identify magnetic space groups of cells given in oblique bases. When the
+  space-group search in the primitive basis disagrees with the search in a basis
+  reduced for a metric invariant under the rotations, the latter is used, so
+  results that were already obtained do not change.
+- Pass the lattice to the C library in its basis convention in
+  `get_magnetic_spacegroup_type_from_symmetry`.
+- Correct the time-reversal flags in the BNS setting for orthorhombic magnetic
+  space groups with UNI numbers 101, 178, 235, 256, 265, 280, 319, 324, and 329.
+
+## v2.8.0 (3 Oct. 2026)
+
+### Python support
+
+- Require Python >= 3.11, dropping support for end-of-life Python 3.9 and 3.10.
+
+### Fixes
+
+- Correct arithmetic crystal class numbers for space groups 187-190: groups
+  187-188 belong to class 56 (`-6m2P`), and groups 189-190 belong to class 57
+  (`-62mP`).
+- Correct time-reversal flags for magnetic space groups BNS 37.184-37.186
+  (UNI 282-284) in all three Hall settings, fixing identification from symmetry
+  operations and magnetic structures.
+
+## v2.7.0 (27 Dec. 2025)
+
+### Main changes
+
+- [[#612]](https://github.com/spglib/spglib/pull/612) Improve implementation of
+  #610.
+
+- [[#610]](https://github.com/spglib/spglib/pull/610) Try to preserve the
+  Bravais lattice orientation with respect to the input one in magnetic space
+  group when there are symmetrically equivalent candidates. By this
+  `transformation_matrix`, `origin_shift`, `std_*` in `SpglibMagneticDataset`
+  can be chosen differently.
+
+### Python API
+
 - Switched to using pybind11 for generating the python bindings
+- Added free-threading support using pybind11.
+  Requires pybind11 >= 2.13.
+- Deprecated `get_error_message()` and `error` attributes.
+- Python functions can now raise exceptions. To opt-in set `spglib.OLD_ERROR_HANLDING=False`.
+  For more information see the [documentation page][python-exceptions].
 
 ### Fortran API
 
@@ -59,7 +120,7 @@ For backward compatibility, the `dict`-like interface is still available, but it
 ```python
 spgtype: SpaceGroupType | None = get_spacegroup_type(cell)
 assert spgtype is not None
-print(spgtype['number'])
+print(spgtype["number"])
 print(list(spgtype.items()))
 ```
 
@@ -72,6 +133,7 @@ print(spgtype.number)
 
 # If you really need dictionary, ...
 from dataclasses import asdict
+
 print(asdict(spgtype))
 ```
 
@@ -2256,4 +2318,5 @@ For fixing many warning in many codes and gcc-4.3 related problem
 in bravais.c.
 ```
 
+[python-exceptions]: https://spglib.readthedocs.io/en/stable/exceptions/python.html
 [setuptools-scm]: https://setuptools-scm.readthedocs.io/en/latest/extending/#available-implementations

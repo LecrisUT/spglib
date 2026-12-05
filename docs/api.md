@@ -136,7 +136,7 @@ SpglibDataset * spg_get_dataset_with_hall_number(const double lattice[3][3],
 
 where `hall_number` is used to specify the choice. The possible
 choices and those serial numbers are found at [list of space groups
-(Seto's web site)](https://yseto.net/en/sg/sg1).
+(Seto's web site)](https://yseto.net/sg/sg1).
 The crystal structure has to possess the space-group type of the Hall
 symbol. If the symmetry search fails or the specified `hall_number`
 is not in the list of Hall symbols for the space group type of the
@@ -378,13 +378,17 @@ SpglibSpacegroupType spg_get_spacegroup_type_from_symmetry(
 );
 ```
 
-The `SpglibSpacegroupType` structure is explained at {ref}`api_spg_spacegroup_type`.
-The parameter `lattice` is used as the distance measure for `symprec`. If it
-is unknown, the following may be a reasonable choice.
+The `SpglibSpacegroupType` structure is explained at
+{ref}`api_spg_spacegroup_type`. The parameter `lattice` should be the same as
+that used to find `rotations` and `translations`. If it is unknown, the
+following may be a possible choice:
 
 ```
 lattice[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
 ```
+
+unless the `rotations` and `translations` were obtained for an unusual (very
+oblique) choice of basis vectors.
 
 ## Magnetic symmetry
 

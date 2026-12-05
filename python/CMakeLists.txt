@@ -37,7 +37,11 @@ set(BUILD_SHARED_LIBS ${SPGLIB_SHARED_LIBS})
 ]=============================================================================]
 
 # Running `find_package(Python)` early to be able to define target with `Python_add_library`
-find_package(Python 3.9 COMPONENTS REQUIRED Development.Module NumPy)
+if (CMAKE_CROSSCOMPILING)
+    find_package(Python 3.11 REQUIRED COMPONENTS Development.Module)
+else ()
+    find_package(Python 3.11 REQUIRED COMPONENTS Interpreter Development.Module)
+endif ()
 find_package(pybind11 CONFIG REQUIRED)
 pybind11_add_module(Spglib_python MODULE WITH_SOABI)
 add_library(Spglib::python ALIAS Spglib_python)
@@ -62,6 +66,8 @@ endif ()
 # Define main target
 set_target_properties(Spglib_python PROPERTIES
         OUTPUT_NAME _spglib
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/spglib
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/spglib
         INSTALL_RPATH "$<IF:$<BOOL:${APPLE}>,@loader_path,$ORIGIN>/${CMAKE_INSTALL_LIBDIR}"
 )
 target_sources(Spglib_python PRIVATE
@@ -69,7 +75,7 @@ target_sources(Spglib_python PRIVATE
         py_bindings.cpp
 )
 target_link_libraries(Spglib_python PRIVATE
-        Spglib::symspg Python::NumPy
+        Spglib::symspg
 )
 target_include_directories(Spglib_python PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
@@ -83,12 +89,7 @@ endif ()
 # Copy all python packages to the build directory
 file(COPY spglib
         DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/)
-# Link the built library to the package in the binary directory
-add_custom_command(TARGET Spglib_python POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E create_symlink
-        $<TARGET_FILE:Spglib_python>
-        ${CMAKE_CURRENT_BINARY_DIR}/spglib/$<TARGET_FILE_NAME:Spglib_python>
-)
+
 # On Windows make sure the dll files are in the build directory
 # https://stackoverflow.com/a/73550650
 if (CMAKE_VERSION VERSION_GREATER_EQUAL 3.26)
